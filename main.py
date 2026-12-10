@@ -162,6 +162,16 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS visits (
+            id TEXT PRIMARY KEY,
+            visitor_key TEXT NOT NULL,
+            uid TEXT NOT NULL DEFAULT '',
+            ip TEXT NOT NULL DEFAULT '',
+            device TEXT NOT NULL DEFAULT '',
+            visited_at TEXT NOT NULL
+        )
+        """,
     ]
     with get_db() as conn:
         for stmt in statements:
@@ -183,6 +193,36 @@ def normalize_phone(raw: str) -> str:
     if len(digits) < 8 or len(digits) > 15:
         return ""
     return digits
+
+
+def detect_device(ua: str) -> str:
+    u = (ua or "").lower()
+    if "iphone" in u or "ipad" in u:
+        return "iPhone / iPad"
+    if "android" in u:
+        return "Android"
+    if "windows" in u or "macintosh" in u or "linux" in u:
+        return "កុំព្យូទ័រ (PC)"
+    return "ផ្សេងៗ"
+
+
+def record_visit() -> None:
+    try:
+        ua = request.headers.get("User-Agent", "")
+        if any(bot in ua.lower() for bot in ("uptimerobot", "bot", "crawler", "spider")):
+            return
+        xff = request.headers.get("X-Forwarded-For", "")
+        ip = (xff.split(",")[0].strip() if xff else (request.remote_addr or "")).strip()[:64]
+        uid = (session.get("user_uid") or "").strip()
+        visitor_key = uid or ip or "unknown"
+        device = detect_device(ua)
+        with get_db() as conn:
+            conn.execute(
+                "INSERT INTO visits (id, visitor_key, uid, ip, device, visited_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex[:16], visitor_key, uid, ip, device, datetime.utcnow().isoformat()),
+            )
+    except Exception:
+        pass
 
 
 def encode_poster_data_uri(file_storage) -> str:
@@ -907,6 +947,32 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     </div>
   </header>
 
+  <!-- Stats Summary Cards -->
+  <section class="max-w-6xl mx-auto px-4 pt-6 w-full">
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">👁 ចូលមើលថ្ងៃនេះ</div>
+        <div class="text-2xl font-bold text-amber-400 mt-1" id="statVisitsToday">0</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">មនុស្សផ្សេងគ្នា: <span id="statUniqueToday">0</span></div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">🌐 ចូលមើលសរុប</div>
+        <div class="text-2xl font-bold text-sky-400 mt-1" id="statVisitsTotal">0</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">មនុស្សផ្សេងគ្នា: <span id="statUniqueTotal">0</span></div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">👥 សមាជិកសរុប</div>
+        <div class="text-2xl font-bold text-emerald-400 mt-1" id="statUsersTotal">0</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">គណនីក្នុងប្រព័ន្ធ</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">💰 ចំណូលសរុប (PAID)</div>
+        <div class="text-2xl font-bold text-emerald-300 mt-1" id="statRevenueTotal">$0.00</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">ពីការដាក់ប្រាក់ KHQR</div>
+      </div>
+    </div>
+  </section>
+
   <main class="max-w-6xl mx-auto px-4 py-6 w-full grid grid-cols-1 lg:grid-cols-3 gap-6">
 
     <!-- Left Column: Post / Edit Movie Form + Topup -->
@@ -1008,14 +1074,36 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       </section>
     </div>
 
-    <!-- Right Column: Movie List -->
-    <section class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-      <div class="flex items-center justify-between mb-4">
-        <h2 class="text-base font-bold">📚 រឿងដែលបានផុសទាំងអស់ (<span id="movieCount">0</span>)</h2>
-        <button onclick="loadAdminMovies()" class="text-xs text-slate-400 hover:text-amber-400">🔄 ផ្ទុកឡើងវិញ</button>
+    <!-- Right Column: Movie List + Users + Recent Visitors -->
+    <div class="lg:col-span-2 space-y-6">
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-base font-bold">📚 រឿងដែលបានផុសទាំងអស់ (<span id="movieCount">0</span>)</h2>
+          <button onclick="loadAdminMovies()" class="text-xs text-slate-400 hover:text-amber-400">🔄 ផ្ទុកឡើងវិញ</button>
+        </div>
+        <div id="adminMoviesList" class="space-y-3"></div>
+      </section>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- Registered Users -->
+        <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-bold text-emerald-400">👥 បញ្ជីសមាជិក</h2>
+            <button onclick="loadAdminStats()" class="text-xs text-slate-400 hover:text-amber-400">🔄</button>
+          </div>
+          <div id="adminUsersList" class="space-y-2 max-h-80 overflow-y-auto text-xs"></div>
+        </section>
+
+        <!-- Recent Visitors -->
+        <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-bold text-sky-400">🕒 អ្នកទើបចូលមើលថ្មីៗ</h2>
+            <button onclick="loadAdminStats()" class="text-xs text-slate-400 hover:text-amber-400">🔄</button>
+          </div>
+          <div id="adminVisitsList" class="space-y-2 max-h-80 overflow-y-auto text-xs"></div>
+        </section>
       </div>
-      <div id="adminMoviesList" class="space-y-3"></div>
-    </section>
+    </div>
 
   </main>
 
@@ -1228,8 +1316,65 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       loadPendingDeposits();
     }
 
+    async function loadAdminStats() {
+      const res = await fetch("/api/admin/stats");
+      const data = await res.json();
+      if (!data.ok) return;
+
+      document.getElementById("statVisitsToday").innerText = data.visits_today;
+      document.getElementById("statUniqueToday").innerText = data.unique_today;
+      document.getElementById("statVisitsTotal").innerText = data.visits_total;
+      document.getElementById("statUniqueTotal").innerText = data.unique_total;
+      document.getElementById("statUsersTotal").innerText = data.users_total;
+      document.getElementById("statRevenueTotal").innerText = `$${Number(data.revenue_total).toFixed(2)}`;
+
+      const uBox = document.getElementById("adminUsersList");
+      uBox.innerHTML = "";
+      if (!data.users.length) {
+        uBox.innerHTML = `<p class="text-slate-400">មិនទាន់មានសមាជិកនៅឡើយទេ។</p>`;
+      } else {
+        data.users.forEach(u => {
+          const safeUid = escapeHtml(u.uid);
+          uBox.innerHTML += `
+            <div class="flex items-center justify-between gap-2 bg-slate-800/60 border border-slate-800 rounded-xl p-2.5">
+              <div class="min-w-0">
+                <div class="font-bold text-slate-100 truncate">📱 ${safeUid}</div>
+                <div class="text-[11px] text-slate-400">សមតុល្យ: <span class="text-emerald-400 font-semibold">$${Number(u.balance).toFixed(2)}</span> • ទិញរឿង: ${u.movies_bought}</div>
+              </div>
+              <button onclick="document.getElementById('topupUid').value='${safeUid}'; document.getElementById('topupAmount').focus();"
+                class="bg-slate-700 hover:bg-emerald-500 hover:text-slate-950 text-[11px] px-2 py-1 rounded-lg font-semibold shrink-0 transition">
+                + លុយ
+              </button>
+            </div>`;
+        });
+      }
+
+      const vBox = document.getElementById("adminVisitsList");
+      vBox.innerHTML = "";
+      if (!data.recent_visits.length) {
+        vBox.innerHTML = `<p class="text-slate-400">មិនទាន់មានអ្នកចូលមើលនៅឡើយទេ។</p>`;
+      } else {
+        data.recent_visits.forEach(v => {
+          const who = v.uid ? `📱 ${escapeHtml(v.uid)}` : `👤 ភ្ញៀវ`;
+          const timeStr = (v.visited_at || "").replace("T", " ").slice(0, 16);
+          vBox.innerHTML += `
+            <div class="bg-slate-800/60 border border-slate-800 rounded-xl p-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-200">${who}</span>
+                <span class="text-[11px] text-sky-300">${escapeHtml(v.device || "ផ្សេងៗ")}</span>
+              </div>
+              <div class="flex items-center justify-between text-[11px] text-slate-400 mt-0.5">
+                <span class="font-mono">${escapeHtml(v.ip || "-")}</span>
+                <span>${escapeHtml(timeStr)}</span>
+              </div>
+            </div>`;
+        });
+      }
+    }
+
     loadAdminMovies();
     loadPendingDeposits();
+    loadAdminStats();
   </script>
 </body>
 </html>
@@ -1260,6 +1405,7 @@ def serve_khqr_image():
 
 @app.route("/")
 def index():
+    record_visit()
     use_static_khqr = (BASE_DIR / "khqr.jpg").is_file() and not BAKONG_TOKEN
     return render_template_string(
         INDEX_HTML,
@@ -1501,6 +1647,63 @@ def api_check_khqr(dep_id: str):
         user = conn.execute("SELECT balance FROM users WHERE uid = ?", (dep["uid"],)).fetchone()
         balance = float(user["balance"]) if user else 0.0
     return jsonify({"ok": True, "status": status, "balance": balance})
+
+
+@app.route("/api/admin/stats")
+@admin_required
+def api_admin_stats():
+    today_prefix = datetime.utcnow().strftime("%Y-%m-%d") + "%"
+    with get_db() as conn:
+        visits_today = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM visits WHERE visited_at LIKE ?", (today_prefix,)
+        ).fetchone()["cnt"]
+        unique_today = conn.execute(
+            "SELECT COUNT(DISTINCT visitor_key) AS cnt FROM visits WHERE visited_at LIKE ?", (today_prefix,)
+        ).fetchone()["cnt"]
+        visits_total = conn.execute("SELECT COUNT(*) AS cnt FROM visits").fetchone()["cnt"]
+        unique_total = conn.execute("SELECT COUNT(DISTINCT visitor_key) AS cnt FROM visits").fetchone()["cnt"]
+        users_total = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
+        rev_row = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM deposits WHERE status = 'PAID'"
+        ).fetchone()
+        revenue_total = float(rev_row["total"] or 0.0)
+
+        user_rows = conn.execute(
+            """
+            SELECT u.uid, u.balance, u.created_at, COUNT(p.movie_id) AS movies_bought
+            FROM users u
+            LEFT JOIN purchases p ON p.uid = u.uid
+            GROUP BY u.uid, u.balance, u.created_at
+            ORDER BY u.created_at DESC
+            LIMIT 50
+            """
+        ).fetchall()
+
+        visit_rows = conn.execute(
+            "SELECT uid, ip, device, visited_at FROM visits ORDER BY visited_at DESC LIMIT 25"
+        ).fetchall()
+
+    return jsonify(
+        {
+            "ok": True,
+            "visits_today": int(visits_today),
+            "unique_today": int(unique_today),
+            "visits_total": int(visits_total),
+            "unique_total": int(unique_total),
+            "users_total": int(users_total),
+            "revenue_total": revenue_total,
+            "users": [
+                {
+                    "uid": r["uid"],
+                    "balance": float(r["balance"]),
+                    "movies_bought": int(r["movies_bought"]),
+                    "created_at": r["created_at"],
+                }
+                for r in user_rows
+            ],
+            "recent_visits": [dict(r) for r in visit_rows],
+        }
+    )
 
 
 @app.route("/api/admin/deposits", methods=["GET", "DELETE"])
