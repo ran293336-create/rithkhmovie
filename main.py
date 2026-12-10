@@ -1,8 +1,12 @@
 import hashlib
+import json
 import os
 import re
 import sqlite3
 import sys
+import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime
 from functools import wraps
@@ -53,9 +57,12 @@ CATEGORIES = [
     "គំនូរជីវចល",
 ]
 
-# Payment config (set KHQR_DEMO_MODE=False when connecting a live Bakong API)
-KHQR_DEMO_MODE = True
-ABA_PAY_LINK = os.environ.get("ABA_PAY_LINK", "https://link.payway.com.kh/")
+# Bakong KHQR config (works with ACLEDA Mobile, Bakong, ABA, and all KHQR banks)
+BAKONG_ACCOUNT_ID = os.environ.get("BAKONG_ACCOUNT_ID", "bunrith_deab@bkrt").strip()
+BAKONG_MERCHANT_NAME = os.environ.get("BAKONG_MERCHANT_NAME", "BUNRITH DEAB").strip()
+BAKONG_MERCHANT_CITY = os.environ.get("BAKONG_MERCHANT_CITY", "PHNOM PENH").strip()
+BAKONG_TOKEN = os.environ.get("BAKONG_TOKEN", "").strip()
+BAKONG_API_URL = "https://api-bakong.nbc.gov.kh/v1/check_transaction_by_md5"
 
 # ==============================================================================
 # APP & STORAGE INIT
@@ -188,9 +195,75 @@ def admin_required(fn):
     return wrapper
 
 
-def generate_demo_khqr(dep_id: str, amount: float) -> str:
-    digest = hashlib.md5(f"{dep_id}:{amount:.2f}".encode()).hexdigest()[:12].upper()
-    return f"00020101021229370016RITHKHMOVIE000010113{dep_id[:13]}520459995303840540{len(f'{amount:.2f}')}{amount:.2f}5802KH5911RITHKHMOVIE6010PHNOM PENH6304{digest[:4]}"
+def _tlv(tag: str, value: str) -> str:
+    return f"{tag}{len(value):02d}{value}"
+
+
+def _crc16_ccitt(data: str) -> str:
+    crc = 0xFFFF
+    for byte in data.encode("utf-8"):
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return f"{crc:04X}"
+
+
+def build_bakong_khqr(
+    account_id: str,
+    merchant_name: str,
+    merchant_city: str,
+    amount: float,
+    bill_number: str,
+) -> tuple[str, str]:
+    """Build NBC Bakong Individual Dynamic KHQR string (USD) and its MD5 hash."""
+    amt_str = f"{amount:.2f}"
+    name = (merchant_name or "RITHKHMOVIE")[:25]
+    city = (merchant_city or "PHNOM PENH")[:15]
+    now_ms = int(time.time() * 1000)
+    exp_ms = now_ms + 15 * 60 * 1000  # 15 minutes expiry
+
+    payload = (
+        _tlv("00", "01")
+        + _tlv("01", "12")
+        + _tlv("29", _tlv("00", account_id))
+        + _tlv("52", "5999")
+        + _tlv("53", "840")
+        + _tlv("54", amt_str)
+        + _tlv("58", "KH")
+        + _tlv("59", name)
+        + _tlv("60", city)
+        + _tlv("62", _tlv("01", bill_number[:25]))
+        + _tlv("99", _tlv("00", str(now_ms)) + _tlv("01", str(exp_ms)))
+        + "6304"
+    )
+    qr_str = payload + _crc16_ccitt(payload)
+    md5_hash = hashlib.md5(qr_str.encode("utf-8")).hexdigest()
+    return qr_str, md5_hash
+
+
+def check_bakong_payment(md5_hash: str) -> bool:
+    """Verify KHQR payment via NBC Bakong Open API when BAKONG_TOKEN is configured."""
+    if not BAKONG_TOKEN:
+        return False
+    body = json.dumps({"md5": md5_hash}).encode("utf-8")
+    req = urllib.request.Request(
+        BAKONG_API_URL,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {BAKONG_TOKEN}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data.get("responseCode") == 0 and bool(data.get("data"))
+    except Exception:
+        return False
 
 
 # ==============================================================================
@@ -308,21 +381,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div id="depositStep2" class="hidden">
-        <p class="text-sm text-amber-400 font-semibold mb-2">ស្កេន KHQR ខាងក្រោម (ពិនិត្យស្វ័យប្រវត្តិ)</p>
+        <p class="text-sm text-amber-400 font-semibold mb-1">ស្កេន KHQR តាម AC Mobile / Bakong / ABA</p>
+        <p class="text-xs text-slate-300 mb-2">ចំនួនត្រូវផ្ទេរ: <span id="depPayAmount" class="font-bold text-emerald-400"></span> • <span id="depBillId" class="text-slate-400 font-mono"></span></p>
+        {% if use_static_khqr %}
+        <div class="bg-white p-2 rounded-xl inline-block mx-auto mb-3 max-w-[240px]">
+          <img src="/khqr.jpg" alt="Bakong KHQR - {{ bakong_merchant_name }}" class="w-full h-auto rounded-lg" />
+        </div>
+        {% else %}
         <div id="qrcodeBox" class="bg-white p-3 rounded-xl inline-block mx-auto mb-3"></div>
-
-        <a id="abaPayBtn" href="{{ aba_pay_link }}" target="_blank" rel="noopener noreferrer"
-          class="block w-full bg-[#005691] hover:bg-[#004473] text-white font-bold py-2.5 px-4 rounded-xl mb-2 transition text-sm">
-          🏦 បើកកម្មវិធី ABA Mobile ដើម្បីទូទាត់
-        </a>
-
-        {% if khqr_demo_mode %}
-        <button id="demoConfirmBtn" onclick="confirmDemoDeposit()"
-          class="w-full bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold py-2 rounded-xl mb-2 text-xs transition">
-          ✅ បញ្ជាក់ការដាក់ប្រាក់ (Demo Test)
-        </button>
         {% endif %}
-
         <p id="depStatusText" class="text-xs text-slate-300 animate-pulse">⏳ កំពុងរង់ចាំការទូទាត់...</p>
       </div>
     </div>
@@ -522,12 +589,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (!data.ok) return alert(data.error);
 
       activeDepId = data.dep_id;
+      document.getElementById("depBillId").innerText = data.dep_id;
+      document.getElementById("depPayAmount").innerText = `$${amount.toFixed(2)}`;
       document.getElementById("depositStep1").classList.add("hidden");
       document.getElementById("depositStep2").classList.remove("hidden");
 
       const qrBox = document.getElementById("qrcodeBox");
-      qrBox.innerHTML = "";
-      new QRCode(qrBox, { text: data.qr_str, width: 200, height: 200 });
+      if (qrBox) {
+        qrBox.innerHTML = "";
+        new QRCode(qrBox, { text: data.qr_str, width: 200, height: 200 });
+      }
 
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(async () => {
@@ -701,6 +772,15 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         </form>
       </section>
 
+      <!-- Pending KHQR Deposits Approval -->
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-base font-bold text-amber-400">🧾 សំណើដាក់ប្រាក់ KHQR</h2>
+          <button onclick="loadPendingDeposits()" class="text-xs text-slate-400 hover:text-amber-400">🔄</button>
+        </div>
+        <div id="pendingDepositsList" class="space-y-2 text-xs"></div>
+      </section>
+
       <!-- Manual Member Top-up -->
       <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
         <h2 class="text-base font-bold text-emerald-400 mb-3">💳 បន្ថែមសមតុល្យសមាជិក</h2>
@@ -843,7 +923,41 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           if (!data.ok) return alert(data.error || "បង្ហោះមិនបានជោគជ័យ");
           alert(editId ? "✅ កែប្រែរឿងជោគជ័យ!" : "✅ ផុសរឿងថ្មីជោគជ័យ!");
           resetForm();
-          loadAdminMovies();
+          async function loadPendingDeposits() {
+      const res = await fetch("/api/admin/deposits");
+      const data = await res.json();
+      if (!data.ok) return;
+      const box = document.getElementById("pendingDepositsList");
+      box.innerHTML = "";
+      if (!data.deposits.length) {
+        box.innerHTML = `<p class="text-slate-400">គ្មានសំណើដាក់ប្រាក់រង់ចាំទេ។</p>`;
+        return;
+      }
+      data.deposits.forEach(d => {
+        box.innerHTML += `
+          <div class="flex items-center justify-between gap-2 bg-slate-800/70 border border-slate-700 rounded-xl p-2.5">
+            <div class="min-w-0">
+              <div class="font-bold text-emerald-400">$${Number(d.amount).toFixed(2)} <span class="text-slate-300 font-normal">(${escapeHtml(d.uid)})</span></div>
+              <div class="text-[11px] text-slate-400 font-mono truncate">${escapeHtml(d.dep_id)}</div>
+            </div>
+            <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg shrink-0">
+              ✅ អនុម័ត
+            </button>
+          </div>`;
+      });
+    }
+
+    async function approveDeposit(depId) {
+      if (!confirm("បញ្ជាក់ថាបានទទួលប្រាក់ក្នុង AC / Bakong ហើយ?")) return;
+      const res = await fetch(`/api/admin/deposits/${depId}/approve`, { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) return alert(data.error);
+      alert("✅ អនុម័តការដាក់ប្រាក់ជោគជ័យ!");
+      loadPendingDeposits();
+    }
+
+    loadAdminMovies();
+    loadPendingDeposits();
         } catch {
           alert(`មានបញ្ហាពេលបង្ហោះឯកសារ (HTTP ${xhr.status})`);
         }
@@ -864,7 +978,41 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       const res = await fetch(`/api/admin/movies/${movieId}`, { method: "DELETE" });
       const data = await res.json();
       if (!data.ok) return alert(data.error);
-      loadAdminMovies();
+      async function loadPendingDeposits() {
+      const res = await fetch("/api/admin/deposits");
+      const data = await res.json();
+      if (!data.ok) return;
+      const box = document.getElementById("pendingDepositsList");
+      box.innerHTML = "";
+      if (!data.deposits.length) {
+        box.innerHTML = `<p class="text-slate-400">គ្មានសំណើដាក់ប្រាក់រង់ចាំទេ។</p>`;
+        return;
+      }
+      data.deposits.forEach(d => {
+        box.innerHTML += `
+          <div class="flex items-center justify-between gap-2 bg-slate-800/70 border border-slate-700 rounded-xl p-2.5">
+            <div class="min-w-0">
+              <div class="font-bold text-emerald-400">$${Number(d.amount).toFixed(2)} <span class="text-slate-300 font-normal">(${escapeHtml(d.uid)})</span></div>
+              <div class="text-[11px] text-slate-400 font-mono truncate">${escapeHtml(d.dep_id)}</div>
+            </div>
+            <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg shrink-0">
+              ✅ អនុម័ត
+            </button>
+          </div>`;
+      });
+    }
+
+    async function approveDeposit(depId) {
+      if (!confirm("បញ្ជាក់ថាបានទទួលប្រាក់ក្នុង AC / Bakong ហើយ?")) return;
+      const res = await fetch(`/api/admin/deposits/${depId}/approve`, { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) return alert(data.error);
+      alert("✅ អនុម័តការដាក់ប្រាក់ជោគជ័យ!");
+      loadPendingDeposits();
+    }
+
+    loadAdminMovies();
+    loadPendingDeposits();
     }
 
     async function topupMember(e) {
@@ -882,7 +1030,41 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       document.getElementById("topupAmount").value = "";
     }
 
+    async function loadPendingDeposits() {
+      const res = await fetch("/api/admin/deposits");
+      const data = await res.json();
+      if (!data.ok) return;
+      const box = document.getElementById("pendingDepositsList");
+      box.innerHTML = "";
+      if (!data.deposits.length) {
+        box.innerHTML = `<p class="text-slate-400">គ្មានសំណើដាក់ប្រាក់រង់ចាំទេ។</p>`;
+        return;
+      }
+      data.deposits.forEach(d => {
+        box.innerHTML += `
+          <div class="flex items-center justify-between gap-2 bg-slate-800/70 border border-slate-700 rounded-xl p-2.5">
+            <div class="min-w-0">
+              <div class="font-bold text-emerald-400">$${Number(d.amount).toFixed(2)} <span class="text-slate-300 font-normal">(${escapeHtml(d.uid)})</span></div>
+              <div class="text-[11px] text-slate-400 font-mono truncate">${escapeHtml(d.dep_id)}</div>
+            </div>
+            <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg shrink-0">
+              ✅ អនុម័ត
+            </button>
+          </div>`;
+      });
+    }
+
+    async function approveDeposit(depId) {
+      if (!confirm("បញ្ជាក់ថាបានទទួលប្រាក់ក្នុង AC / Bakong ហើយ?")) return;
+      const res = await fetch(`/api/admin/deposits/${depId}/approve`, { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) return alert(data.error);
+      alert("✅ អនុម័តការដាក់ប្រាក់ជោគជ័យ!");
+      loadPendingDeposits();
+    }
+
     loadAdminMovies();
+    loadPendingDeposits();
   </script>
 </body>
 </html>
@@ -897,15 +1079,23 @@ def health():
     return jsonify({"ok": True, "service": APP_TITLE}), 200
 
 
+@app.route("/khqr.jpg")
+def serve_khqr_image():
+    if not (BASE_DIR / "khqr.jpg").is_file():
+        abort(404)
+    return send_from_directory(BASE_DIR, "khqr.jpg")
+
+
 @app.route("/")
 def index():
+    use_static_khqr = (BASE_DIR / "khqr.jpg").is_file() and not BAKONG_TOKEN
     return render_template_string(
         INDEX_HTML,
         app_title=APP_TITLE,
         app_subtitle=APP_SUBTITLE,
         categories=CATEGORIES,
-        aba_pay_link=ABA_PAY_LINK,
-        khqr_demo_mode=KHQR_DEMO_MODE,
+        bakong_merchant_name=BAKONG_MERCHANT_NAME,
+        use_static_khqr=use_static_khqr,
         is_admin=bool(session.get("is_admin")),
         year=datetime.now().year,
     )
@@ -1047,8 +1237,14 @@ def api_create_khqr():
     if amount < 0.5:
         return jsonify({"ok": False, "error": "ចំនួនទឹកប្រាក់អប្បបរមាគឺ $0.50"}), 400
 
-    dep_id = f"DEP{uuid.uuid4().hex[:12].upper()}"
-    qr_str = generate_demo_khqr(dep_id, amount)
+    dep_id = f"DEP{uuid.uuid4().hex[:10].upper()}"
+    qr_str, _md5 = build_bakong_khqr(
+        BAKONG_ACCOUNT_ID,
+        BAKONG_MERCHANT_NAME,
+        BAKONG_MERCHANT_CITY,
+        amount,
+        dep_id,
+    )
 
     with get_db() as conn:
         ensure_user(conn, uid)
@@ -1065,15 +1261,36 @@ def api_check_khqr(dep_id: str):
         dep = conn.execute("SELECT * FROM deposits WHERE dep_id = ?", (dep_id,)).fetchone()
         if not dep:
             return jsonify({"ok": False, "error": "រកមិនឃើញវិក្កយបត្រ"}), 404
+
+        status = dep["status"]
+        if status == "PENDING" and BAKONG_TOKEN:
+            md5_hash = hashlib.md5(dep["qr_str"].encode("utf-8")).hexdigest()
+            if check_bakong_payment(md5_hash):
+                conn.execute("UPDATE deposits SET status = 'PAID' WHERE dep_id = ?", (dep_id,))
+                conn.execute(
+                    "UPDATE users SET balance = balance + ? WHERE uid = ?",
+                    (float(dep["amount"]), dep["uid"]),
+                )
+                status = "PAID"
+
         user = conn.execute("SELECT balance FROM users WHERE uid = ?", (dep["uid"],)).fetchone()
         balance = float(user["balance"]) if user else 0.0
-    return jsonify({"ok": True, "status": dep["status"], "balance": balance})
+    return jsonify({"ok": True, "status": status, "balance": balance})
 
 
-@app.route("/api/demo_confirm_khqr/<dep_id>", methods=["POST"])
-def api_demo_confirm_khqr(dep_id: str):
-    if not KHQR_DEMO_MODE:
-        return jsonify({"ok": False, "error": "Demo mode ត្រូវបានបិទ"}), 403
+@app.route("/api/admin/deposits")
+@admin_required
+def api_admin_deposits():
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT dep_id, uid, amount, status, created_at FROM deposits WHERE status = 'PENDING' ORDER BY created_at DESC LIMIT 30"
+        ).fetchall()
+    return jsonify({"ok": True, "deposits": [dict(r) for r in rows]})
+
+
+@app.route("/api/admin/deposits/<dep_id>/approve", methods=["POST"])
+@admin_required
+def api_admin_approve_deposit(dep_id: str):
     with get_db() as conn:
         dep = conn.execute("SELECT * FROM deposits WHERE dep_id = ?", (dep_id,)).fetchone()
         if not dep:
@@ -1084,9 +1301,7 @@ def api_demo_confirm_khqr(dep_id: str):
                 "UPDATE users SET balance = balance + ? WHERE uid = ?",
                 (float(dep["amount"]), dep["uid"]),
             )
-        user = conn.execute("SELECT balance FROM users WHERE uid = ?", (dep["uid"],)).fetchone()
-        balance = float(user["balance"]) if user else 0.0
-    return jsonify({"ok": True, "status": "PAID", "balance": balance})
+    return jsonify({"ok": True})
 
 
 # ==============================================================================
