@@ -221,15 +221,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <h1 class="text-xl font-bold text-amber-400">{{ app_title }}</h1>
       </a>
 
-      <div class="flex items-center gap-2">
-        <span class="text-xs text-slate-400 hidden md:inline">លេខកូដសមាជិក:</span>
-        <input id="memberIdInput" type="text" placeholder="ដាក់លេខកូដផ្ទាល់ខ្លួន..."
-          class="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-amber-400 w-36 sm:w-44" />
-        <button onclick="loginUser()" class="bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold px-3 py-1.5 rounded-lg text-sm transition">
-          រក្សាទុក
-        </button>
-      </div>
-
       <div class="flex items-center gap-2 sm:gap-3">
         <div class="bg-slate-800 px-3 py-1.5 rounded-lg text-sm border border-slate-700">
           💳 <span class="hidden sm:inline">សមតុល្យ: </span><span id="userBalance" class="font-bold text-emerald-400">$0.00</span>
@@ -237,9 +228,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button onclick="openDepositModal()" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-3 py-1.5 rounded-lg text-sm transition">
           + ដាក់លុយ
         </button>
+        {% if is_admin %}
         <a href="/admin" class="bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/40 font-semibold px-3 py-1.5 rounded-lg text-sm transition">
           ⚙ ផុសរឿង
         </a>
+        {% endif %}
       </div>
     </div>
   </header>
@@ -266,7 +259,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <main class="max-w-6xl mx-auto px-4 py-6 flex-1 w-full">
     <div class="flex flex-wrap items-center justify-between gap-2 mb-5">
       <h2 class="text-xl font-bold">🔥 រឿងថ្មីៗប្រចាំថ្ងៃ</h2>
-      <span class="text-xs text-slate-400">កំណត់លេខកូដសមាជិកផ្ទាល់ខ្លួនដើម្បីរក្សាទុកសមតុល្យ និងរឿងដែលបានទិញ</span>
     </div>
 
     <div id="moviesGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-5"></div>
@@ -355,22 +347,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       return saved;
     }
 
+    const IS_ADMIN = {{ 'true' if is_admin else 'false' }};
     let currentUid = getOrCreateGuestCode();
     let allMovies = [];
     let activeCategory = "ទាំងអស់";
     let pollTimer = null;
     let activeDepId = null;
-
-    document.getElementById("memberIdInput").value = currentUid;
-
-    function loginUser() {
-      const val = document.getElementById("memberIdInput").value.trim();
-      if (!val) return alert("សូមបញ្ចូលលេខកូដសមាជិកជាមុនសិន!");
-      currentUid = val;
-      localStorage.setItem("cine_member_code", currentUid);
-      loadMovies();
-      alert("✅ បានរក្សាទុកលេខកូដសមាជិករួចរាល់!");
-    }
 
     function selectCategory(cat) {
       activeCategory = cat;
@@ -406,12 +388,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
 
       if (filtered.length === 0) {
+        const adminBtn = IS_ADMIN
+          ? `<a href="/admin" class="inline-block mt-3 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold px-4 py-2 rounded-xl text-sm">+ ចូលទៅផុសរឿងដំបូង</a>`
+          : "";
         grid.innerHTML = `
           <div class="col-span-full text-center text-slate-400 py-14 bg-slate-900/50 border border-slate-800 rounded-2xl">
-            <p class="mb-3">មិនទាន់មានរឿងបង្ហោះនៅឡើយទេ។</p>
-            <a href="/admin" class="inline-block bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold px-4 py-2 rounded-xl text-sm">
-              + ចូលទៅផុសរឿងដំបូង
-            </a>
+            <p>មិនទាន់មានរឿងបង្ហោះនៅឡើយទេ។</p>
+            ${adminBtn}
           </div>`;
         return;
       }
@@ -923,6 +906,7 @@ def index():
         categories=CATEGORIES,
         aba_pay_link=ABA_PAY_LINK,
         khqr_demo_mode=KHQR_DEMO_MODE,
+        is_admin=bool(session.get("is_admin")),
         year=datetime.now().year,
     )
 
