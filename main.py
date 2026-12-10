@@ -25,6 +25,7 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 # ==============================================================================
@@ -137,6 +138,7 @@ def init_db() -> None:
         """
         CREATE TABLE IF NOT EXISTS users (
             uid TEXT PRIMARY KEY,
+            password_hash TEXT NOT NULL DEFAULT '',
             balance DOUBLE PRECISION NOT NULL DEFAULT 0.0,
             created_at TEXT NOT NULL
         )
@@ -164,6 +166,23 @@ def init_db() -> None:
     with get_db() as conn:
         for stmt in statements:
             conn.execute(stmt)
+        # Safe migration for existing databases created before password_hash existed
+        try:
+            if conn.is_pg:
+                conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''")
+            else:
+                cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+                if "password_hash" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
+        except Exception:
+            pass
+
+
+def normalize_phone(raw: str) -> str:
+    digits = re.sub(r"[^0-9]", "", (raw or "").strip())
+    if len(digits) < 8 or len(digits) > 15:
+        return ""
+    return digits
 
 
 def encode_poster_data_uri(file_storage) -> str:
@@ -364,12 +383,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </a>
 
       <div class="flex items-center gap-2 sm:gap-3">
-        <div class="bg-slate-800 px-3 py-1.5 rounded-lg text-sm border border-slate-700">
-          💳 <span class="hidden sm:inline">សមតុល្យ: </span><span id="userBalance" class="font-bold text-emerald-400">$0.00</span>
+        <div id="userControls" class="hidden items-center gap-2 sm:gap-3">
+          <span id="userPhoneBadge" class="hidden sm:inline-block bg-slate-800/80 text-amber-300 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-700"></span>
+          <div class="bg-slate-800 px-3 py-1.5 rounded-lg text-sm border border-slate-700">
+            💳 <span class="hidden sm:inline">សមតុល្យ: </span><span id="userBalance" class="font-bold text-emerald-400">$0.00</span>
+          </div>
+          <button onclick="openDepositModal()" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-3 py-1.5 rounded-lg text-sm transition">
+            + ដាក់លុយ
+          </button>
+          <button onclick="logoutUser()" class="bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition">
+            ចាកចេញ
+          </button>
         </div>
-        <button onclick="openDepositModal()" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-3 py-1.5 rounded-lg text-sm transition">
-          + ដាក់លុយ
+
+        <button id="authOpenBtn" onclick="openAuthModal('login')" class="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold px-3.5 py-1.5 rounded-lg text-sm transition">
+          👤 ចូលគណនី / ចុះឈ្មោះ
         </button>
+
         {% if is_admin %}
         <a href="/admin" class="bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/40 font-semibold px-3 py-1.5 rounded-lg text-sm transition">
           ⚙ ផុសរឿង
@@ -464,6 +494,42 @@ INDEX_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Auth Modal (Login / Register by Phone + Password) -->
+  <div id="authModal" class="fixed inset-0 bg-black/80 hidden items-center justify-center z-50 p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-6 shadow-2xl">
+      <div class="flex justify-between items-center mb-4">
+        <h3 id="authModalTitle" class="text-lg font-bold text-amber-400">👤 ចូលគណនី</h3>
+        <button onclick="closeAuthModal()" class="text-slate-400 hover:text-white">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 mb-4 bg-slate-800 p-1 rounded-xl">
+        <button id="tabLoginBtn" onclick="switchAuthTab('login')" class="py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition">
+          ចូលគណនី
+        </button>
+        <button id="tabRegisterBtn" onclick="switchAuthTab('register')" class="py-1.5 rounded-lg text-xs font-bold text-slate-300 hover:text-white transition">
+          ចុះឈ្មោះថ្មី
+        </button>
+      </div>
+
+      <form onsubmit="submitAuth(event)" class="space-y-3">
+        <div>
+          <label class="block text-xs text-slate-300 mb-1">លេខទូរស័ព្ទ</label>
+          <input id="authPhoneInput" type="tel" required placeholder="ឧ. 012345678"
+            class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-300 mb-1">ពាក្យសម្ងាត់</label>
+          <input id="authPassInput" type="password" required minlength="4" placeholder="យ៉ាងតិច 4 ខ្ទង់..."
+            class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+        </div>
+        <p id="authErrorText" class="text-xs text-rose-400 hidden"></p>
+        <button id="authSubmitBtn" type="submit" class="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold py-2.5 rounded-xl text-sm transition">
+          ចូលគណនី
+        </button>
+      </form>
+    </div>
+  </div>
+
   <script>
     function escapeHtml(str) {
       return String(str || "")
@@ -474,21 +540,87 @@ INDEX_HTML = r"""<!DOCTYPE html>
         .replace(/'/g, "&#39;");
     }
 
-    function getOrCreateGuestCode() {
-      let saved = localStorage.getItem("cine_member_code");
-      if (!saved) {
-        saved = "VIP" + Math.floor(100000 + Math.random() * 900000);
-        localStorage.setItem("cine_member_code", saved);
-      }
-      return saved;
-    }
-
     const IS_ADMIN = {{ 'true' if is_admin else 'false' }};
-    let currentUid = getOrCreateGuestCode();
+    let currentUid = {{ user_uid|tojson }};
+    let authMode = "login";
     let allMovies = [];
     let activeCategory = "ទាំងអស់";
     let pollTimer = null;
     let activeDepId = null;
+
+    function updateAuthUI() {
+      const ctrl = document.getElementById("userControls");
+      const openBtn = document.getElementById("authOpenBtn");
+      const badge = document.getElementById("userPhoneBadge");
+      if (currentUid) {
+        ctrl.classList.remove("hidden");
+        ctrl.classList.add("flex");
+        openBtn.classList.add("hidden");
+        badge.innerText = "📱 " + currentUid;
+      } else {
+        ctrl.classList.add("hidden");
+        ctrl.classList.remove("flex");
+        openBtn.classList.remove("hidden");
+      }
+    }
+
+    function openAuthModal(mode = "login") {
+      switchAuthTab(mode);
+      document.getElementById("authErrorText").classList.add("hidden");
+      document.getElementById("authModal").classList.remove("hidden");
+      document.getElementById("authModal").classList.add("flex");
+    }
+
+    function closeAuthModal() {
+      document.getElementById("authModal").classList.add("hidden");
+      document.getElementById("authModal").classList.remove("flex");
+    }
+
+    function switchAuthTab(mode) {
+      authMode = mode;
+      const isLogin = mode === "login";
+      document.getElementById("authModalTitle").innerText = isLogin ? "👤 ចូលគណនី" : "📝 ចុះឈ្មោះគណនីថ្មី";
+      document.getElementById("authSubmitBtn").innerText = isLogin ? "ចូលគណនី" : "ចុះឈ្មោះឥឡូវ";
+      document.getElementById("tabLoginBtn").className = "py-1.5 rounded-lg text-xs font-bold transition " +
+        (isLogin ? "bg-amber-500 text-slate-950" : "text-slate-300 hover:text-white");
+      document.getElementById("tabRegisterBtn").className = "py-1.5 rounded-lg text-xs font-bold transition " +
+        (!isLogin ? "bg-amber-500 text-slate-950" : "text-slate-300 hover:text-white");
+      document.getElementById("authErrorText").classList.add("hidden");
+    }
+
+    async function submitAuth(e) {
+      e.preventDefault();
+      const phone = document.getElementById("authPhoneInput").value.trim();
+      const password = document.getElementById("authPassInput").value;
+      const errEl = document.getElementById("authErrorText");
+      errEl.classList.add("hidden");
+
+      const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone, password })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        errEl.innerText = data.error || "មានបញ្ហាក្នុងការចូលគណនី";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      currentUid = data.uid;
+      document.getElementById("authPassInput").value = "";
+      closeAuthModal();
+      updateAuthUI();
+      loadMovies();
+    }
+
+    async function logoutUser() {
+      if (!confirm("តើអ្នកចង់ចាកចេញពីគណនីមែនទេ?")) return;
+      await fetch("/api/auth/logout", { method: "POST" });
+      currentUid = "";
+      updateAuthUI();
+      loadMovies();
+    }
 
     function selectCategory(cat) {
       activeCategory = cat;
@@ -572,7 +704,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
 
     async function buyMovie(movieId, price) {
-      if (!currentUid) return alert("សូមកំណត់លេខកូដសមាជិកជាមុនសិន!");
+      if (!currentUid) {
+        openAuthModal("login");
+        return;
+      }
       if (!confirm(`តើអ្នកចង់ចំណាយ $${price.toFixed(2)} ដើម្បីដោះសោរមើលរឿងនេះមែនទេ?`)) return;
 
       const res = await fetch("/api/buy_movie", {
@@ -629,7 +764,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
 
     function openDepositModal() {
-      if (!currentUid) return alert("សូមកំណត់លេខកូដសមាជិកជាមុនសិន!");
+      if (!currentUid) {
+        openAuthModal("login");
+        return;
+      }
       document.getElementById("depositStep1").classList.remove("hidden");
       document.getElementById("depositStep2").classList.add("hidden");
       document.getElementById("depositModal").classList.remove("hidden");
@@ -694,6 +832,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       loadMovies();
     }
 
+    updateAuthUI();
     loadMovies();
   </script>
 </body>
@@ -857,7 +996,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
         <h2 class="text-base font-bold text-emerald-400 mb-3">💳 បន្ថែមសមតុល្យសមាជិក</h2>
         <form onsubmit="topupMember(event)" class="space-y-3">
-          <input id="topupUid" type="text" required placeholder="លេខកូដសមាជិក (ឧ. VIP123456)"
+          <input id="topupUid" type="text" required placeholder="លេខទូរស័ព្ទសមាជិក (ឧ. 012345678)"
             class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-emerald-400" />
           <input id="topupAmount" type="number" step="0.01" min="0.01" required placeholder="ចំនួនទឹកប្រាក់ (USD)"
             class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-emerald-400" />
@@ -1122,8 +1261,60 @@ def index():
         bakong_merchant_name=BAKONG_MERCHANT_NAME,
         use_static_khqr=use_static_khqr,
         is_admin=bool(session.get("is_admin")),
+        user_uid=session.get("user_uid", ""),
         year=datetime.now().year,
     )
+
+
+@app.route("/api/auth/register", methods=["POST"])
+def api_auth_register():
+    payload = request.get_json(silent=True) or {}
+    phone = normalize_phone(payload.get("phone") or "")
+    password = payload.get("password") or ""
+    if not phone:
+        return jsonify({"ok": False, "error": "សូមបញ្ចូលលេខទូរស័ព្ទអោយត្រឹមត្រូវ (8–15 ខ្ទង់)"}), 400
+    if len(password) < 4:
+        return jsonify({"ok": False, "error": "ពាក្យសម្ងាត់ត្រូវមានយ៉ាងតិច 4 ខ្ទង់"}), 400
+
+    pw_hash = generate_password_hash(password)
+    with get_db() as conn:
+        row = conn.execute("SELECT password_hash, balance FROM users WHERE uid = ?", (phone,)).fetchone()
+        if row and row["password_hash"]:
+            return jsonify({"ok": False, "error": "លេខទូរស័ព្ទនេះបានចុះឈ្មោះរួចហើយ! សូមចូលគណនី"}), 409
+        if row:
+            conn.execute("UPDATE users SET password_hash = ? WHERE uid = ?", (pw_hash, phone))
+            balance = float(row["balance"])
+        else:
+            conn.execute(
+                "INSERT INTO users (uid, password_hash, balance, created_at) VALUES (?, ?, 0.0, ?)",
+                (phone, pw_hash, datetime.utcnow().isoformat()),
+            )
+            balance = 0.0
+    session["user_uid"] = phone
+    return jsonify({"ok": True, "uid": phone, "balance": balance})
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_auth_login():
+    payload = request.get_json(silent=True) or {}
+    phone = normalize_phone(payload.get("phone") or "")
+    password = payload.get("password") or ""
+    if not phone or not password:
+        return jsonify({"ok": False, "error": "សូមបញ្ចូលលេខទូរស័ព្ទ និងពាក្យសម្ងាត់"}), 400
+
+    with get_db() as conn:
+        row = conn.execute("SELECT password_hash, balance FROM users WHERE uid = ?", (phone,)).fetchone()
+        if not row or not row["password_hash"] or not check_password_hash(row["password_hash"], password):
+            return jsonify({"ok": False, "error": "លេខទូរស័ព្ទ ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ"}), 401
+        balance = float(row["balance"])
+    session["user_uid"] = phone
+    return jsonify({"ok": True, "uid": phone, "balance": balance})
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def api_auth_logout():
+    session.pop("user_uid", None)
+    return jsonify({"ok": True})
 
 
 @app.route("/api/movies")
