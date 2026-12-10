@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -64,6 +65,11 @@ BAKONG_MERCHANT_CITY = os.environ.get("BAKONG_MERCHANT_CITY", "PHNOM PENH").stri
 BAKONG_TOKEN = os.environ.get("BAKONG_TOKEN", "").strip()
 BAKONG_API_URL = "https://api-bakong.nbc.gov.kh/v1/check_transaction_by_md5"
 
+# Optional PostgreSQL URL (set DATABASE_URL on Render so data never resets on redeploy)
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
 # ==============================================================================
 # APP & STORAGE INIT
 # ==============================================================================
@@ -75,54 +81,117 @@ app.secret_key = SECRET_KEY
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 
 
-def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+class _DBConn:
+    """Unified context-managed wrapper for PostgreSQL (psycopg2) and SQLite."""
+
+    def __init__(self):
+        self.is_pg = bool(DATABASE_URL)
+        if self.is_pg:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+
+            self._conn = psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+        else:
+            self._conn = sqlite3.connect(DB_PATH)
+            self._conn.row_factory = sqlite3.Row
+
+    def execute(self, sql: str, params=()):
+        if self.is_pg:
+            cur = self._conn.cursor()
+            cur.execute(sql.replace("?", "%s"), params)
+            return cur
+        return self._conn.execute(sql, params)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, _exc, _tb):
+        if exc_type is None:
+            self._conn.commit()
+        else:
+            self._conn.rollback()
+        self._conn.close()
+
+
+def get_db() -> _DBConn:
+    return _DBConn()
 
 
 def init_db() -> None:
-    with get_db() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS movies (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                category TEXT NOT NULL DEFAULT 'សកម្មភាព',
-                description TEXT NOT NULL DEFAULT '',
-                price REAL NOT NULL DEFAULT 0.0,
-                poster_url TEXT NOT NULL DEFAULT '',
-                poster_file TEXT NOT NULL DEFAULT '',
-                video_url TEXT NOT NULL DEFAULT '',
-                video_file TEXT NOT NULL DEFAULT '',
-                views INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS users (
-                uid TEXT PRIMARY KEY,
-                balance REAL NOT NULL DEFAULT 0.0,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS purchases (
-                uid TEXT NOT NULL,
-                movie_id TEXT NOT NULL,
-                price_paid REAL NOT NULL DEFAULT 0.0,
-                purchased_at TEXT NOT NULL,
-                PRIMARY KEY (uid, movie_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS deposits (
-                dep_id TEXT PRIMARY KEY,
-                uid TEXT NOT NULL,
-                amount REAL NOT NULL,
-                qr_str TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'PENDING',
-                created_at TEXT NOT NULL
-            );
-            """
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS movies (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'សកម្មភាព',
+            description TEXT NOT NULL DEFAULT '',
+            price DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            poster_url TEXT NOT NULL DEFAULT '',
+            poster_file TEXT NOT NULL DEFAULT '',
+            video_url TEXT NOT NULL DEFAULT '',
+            video_file TEXT NOT NULL DEFAULT '',
+            views INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
         )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            uid TEXT PRIMARY KEY,
+            balance DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS purchases (
+            uid TEXT NOT NULL,
+            movie_id TEXT NOT NULL,
+            price_paid DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            purchased_at TEXT NOT NULL,
+            PRIMARY KEY (uid, movie_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS deposits (
+            dep_id TEXT PRIMARY KEY,
+            uid TEXT NOT NULL,
+            amount DOUBLE PRECISION NOT NULL,
+            qr_str TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at TEXT NOT NULL
+        )
+        """,
+    ]
+    with get_db() as conn:
+        for stmt in statements:
+            conn.execute(stmt)
+
+
+def encode_poster_data_uri(file_storage) -> str:
+    """Encode an uploaded poster image into a persistent base64 data URI."""
+    if not file_storage or not file_storage.filename:
+        return ""
+    ext = Path(file_storage.filename).suffix.lower()
+    if not ext:
+        ext = Path(secure_filename(file_storage.filename)).suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise ValueError(f"ប្រភេទឯកសារ {ext or 'មិនស្គាល់'} មិនត្រូវបានអនុញ្ញាតទេ")
+    raw = file_storage.read()
+    if not raw:
+        return ""
+    if len(raw) > 5 * 1024 * 1024:
+        raise ValueError("រូបភាព Poster ធំពេក (អតិបរមា 5MB)")
+    mime = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".jfif": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+        ".avif": "image/avif",
+    }.get(ext, "image/jpeg")
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{b64}"
 
 
 def ensure_user(conn: sqlite3.Connection, uid: str) -> float:
@@ -1443,7 +1512,12 @@ def api_admin_movies():
         return jsonify({"ok": False, "error": "សូមបញ្ចូលចំណងជើងរឿង"}), 400
 
     try:
-        poster_file = save_upload(request.files.get("poster_file"), POSTER_DIR, ALLOWED_IMAGE_EXTS)
+        poster_upload = request.files.get("poster_file")
+        if DATABASE_URL and poster_upload and poster_upload.filename:
+            poster_url = encode_poster_data_uri(poster_upload)
+            poster_file = ""
+        else:
+            poster_file = save_upload(poster_upload, POSTER_DIR, ALLOWED_IMAGE_EXTS)
         video_file = save_upload(request.files.get("video_file"), VIDEO_DIR, ALLOWED_VIDEO_EXTS)
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1502,7 +1576,12 @@ def api_admin_movie_item(movie_id: str):
             price = float(movie["price"])
 
         try:
-            new_poster = save_upload(request.files.get("poster_file"), POSTER_DIR, ALLOWED_IMAGE_EXTS)
+            poster_upload = request.files.get("poster_file")
+            if DATABASE_URL and poster_upload and poster_upload.filename:
+                poster_url = encode_poster_data_uri(poster_upload)
+                new_poster = ""
+            else:
+                new_poster = save_upload(poster_upload, POSTER_DIR, ALLOWED_IMAGE_EXTS)
             new_video = save_upload(request.files.get("video_file"), VIDEO_DIR, ALLOWED_VIDEO_EXTS)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
