@@ -35,7 +35,7 @@ APP_SUBTITLE = "មើលរឿងអនឡាញ"
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", 5000))
 SECRET_KEY = os.environ.get("SECRET_KEY", "cinekh-vip-local-secret-key-change-me")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Dbunrith168GG")
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR)))
@@ -418,7 +418,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button onclick="closePlayer()" class="text-slate-400 hover:text-white text-xl px-2">✕</button>
       </div>
       <div id="playerContainer" class="bg-black aspect-video flex items-center justify-center">
-        <video id="videoPlayer" controls controlsList="nodownload" class="w-full h-full hidden"></video>
+        <video id="videoPlayer" controls playsinline controlsList="nodownload" class="w-full h-full hidden"></video>
         <iframe id="iframePlayer" class="w-full h-full hidden" allowfullscreen allow="autoplay; fullscreen"></iframe>
       </div>
     </div>
@@ -845,7 +845,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
         <div class="flex items-center justify-between mb-3">
           <h2 class="text-base font-bold text-amber-400">🧾 សំណើដាក់ប្រាក់ KHQR</h2>
-          <button onclick="loadPendingDeposits()" class="text-xs text-slate-400 hover:text-amber-400">🔄</button>
+          <div class="flex items-center gap-2">
+            <button onclick="clearAllDeposits()" class="text-[11px] text-rose-400 hover:text-rose-300">🗑 លុបទាំងអស់</button>
+            <button onclick="loadPendingDeposits()" class="text-xs text-slate-400 hover:text-amber-400">🔄</button>
+          </div>
         </div>
         <div id="pendingDepositsList" class="space-y-2 text-xs"></div>
       </section>
@@ -992,41 +995,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           if (!data.ok) return alert(data.error || "បង្ហោះមិនបានជោគជ័យ");
           alert(editId ? "✅ កែប្រែរឿងជោគជ័យ!" : "✅ ផុសរឿងថ្មីជោគជ័យ!");
           resetForm();
-          async function loadPendingDeposits() {
-      const res = await fetch("/api/admin/deposits");
-      const data = await res.json();
-      if (!data.ok) return;
-      const box = document.getElementById("pendingDepositsList");
-      box.innerHTML = "";
-      if (!data.deposits.length) {
-        box.innerHTML = `<p class="text-slate-400">គ្មានសំណើដាក់ប្រាក់រង់ចាំទេ។</p>`;
-        return;
-      }
-      data.deposits.forEach(d => {
-        box.innerHTML += `
-          <div class="flex items-center justify-between gap-2 bg-slate-800/70 border border-slate-700 rounded-xl p-2.5">
-            <div class="min-w-0">
-              <div class="font-bold text-emerald-400">$${Number(d.amount).toFixed(2)} <span class="text-slate-300 font-normal">(${escapeHtml(d.uid)})</span></div>
-              <div class="text-[11px] text-slate-400 font-mono truncate">${escapeHtml(d.dep_id)}</div>
-            </div>
-            <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg shrink-0">
-              ✅ អនុម័ត
-            </button>
-          </div>`;
-      });
-    }
-
-    async function approveDeposit(depId) {
-      if (!confirm("បញ្ជាក់ថាបានទទួលប្រាក់ក្នុង AC / Bakong ហើយ?")) return;
-      const res = await fetch(`/api/admin/deposits/${depId}/approve`, { method: "POST" });
-      const data = await res.json();
-      if (!data.ok) return alert(data.error);
-      alert("✅ អនុម័តការដាក់ប្រាក់ជោគជ័យ!");
-      loadPendingDeposits();
-    }
-
-    loadAdminMovies();
-    loadPendingDeposits();
+          loadAdminMovies();
         } catch {
           alert(`មានបញ្ហាពេលបង្ហោះឯកសារ (HTTP ${xhr.status})`);
         }
@@ -1047,41 +1016,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       const res = await fetch(`/api/admin/movies/${movieId}`, { method: "DELETE" });
       const data = await res.json();
       if (!data.ok) return alert(data.error);
-      async function loadPendingDeposits() {
-      const res = await fetch("/api/admin/deposits");
-      const data = await res.json();
-      if (!data.ok) return;
-      const box = document.getElementById("pendingDepositsList");
-      box.innerHTML = "";
-      if (!data.deposits.length) {
-        box.innerHTML = `<p class="text-slate-400">គ្មានសំណើដាក់ប្រាក់រង់ចាំទេ។</p>`;
-        return;
-      }
-      data.deposits.forEach(d => {
-        box.innerHTML += `
-          <div class="flex items-center justify-between gap-2 bg-slate-800/70 border border-slate-700 rounded-xl p-2.5">
-            <div class="min-w-0">
-              <div class="font-bold text-emerald-400">$${Number(d.amount).toFixed(2)} <span class="text-slate-300 font-normal">(${escapeHtml(d.uid)})</span></div>
-              <div class="text-[11px] text-slate-400 font-mono truncate">${escapeHtml(d.dep_id)}</div>
-            </div>
-            <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg shrink-0">
-              ✅ អនុម័ត
-            </button>
-          </div>`;
-      });
-    }
-
-    async function approveDeposit(depId) {
-      if (!confirm("បញ្ជាក់ថាបានទទួលប្រាក់ក្នុង AC / Bakong ហើយ?")) return;
-      const res = await fetch(`/api/admin/deposits/${depId}/approve`, { method: "POST" });
-      const data = await res.json();
-      if (!data.ok) return alert(data.error);
-      alert("✅ អនុម័តការដាក់ប្រាក់ជោគជ័យ!");
-      loadPendingDeposits();
-    }
-
-    loadAdminMovies();
-    loadPendingDeposits();
+      loadAdminMovies();
     }
 
     async function topupMember(e) {
@@ -1116,9 +1051,14 @@ ADMIN_HTML = r"""<!DOCTYPE html>
               <div class="font-bold text-emerald-400">$${Number(d.amount).toFixed(2)} <span class="text-slate-300 font-normal">(${escapeHtml(d.uid)})</span></div>
               <div class="text-[11px] text-slate-400 font-mono truncate">${escapeHtml(d.dep_id)}</div>
             </div>
-            <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg shrink-0">
-              ✅ អនុម័ត
-            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="approveDeposit('${d.dep_id}')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-2.5 py-1.5 rounded-lg">
+                ✅ អនុម័ត
+              </button>
+              <button onclick="deleteDeposit('${d.dep_id}')" class="bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 font-bold px-2 py-1.5 rounded-lg" title="លុបចោល">
+                🗑
+              </button>
+            </div>
           </div>`;
       });
     }
@@ -1129,6 +1069,22 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       const data = await res.json();
       if (!data.ok) return alert(data.error);
       alert("✅ អនុម័តការដាក់ប្រាក់ជោគជ័យ!");
+      loadPendingDeposits();
+    }
+
+    async function deleteDeposit(depId) {
+      if (!confirm("តើអ្នកចង់លុបសំណើដាក់ប្រាក់នេះចោលមែនទេ?")) return;
+      const res = await fetch(`/api/admin/deposits/${depId}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!data.ok) return alert(data.error);
+      loadPendingDeposits();
+    }
+
+    async function clearAllDeposits() {
+      if (!confirm("តើអ្នកចង់លុបសំណើដាក់ប្រាក់រង់ចាំទាំងអស់ចោលមែនទេ?")) return;
+      const res = await fetch("/api/admin/deposits", { method: "DELETE" });
+      const data = await res.json();
+      if (!data.ok) return alert(data.error);
       loadPendingDeposits();
     }
 
@@ -1268,7 +1224,7 @@ def api_play_movie(movie_id: str):
 
         conn.execute("UPDATE movies SET views = views + 1 WHERE id = ?", (movie_id,))
 
-        if movie["video_file"]:
+        if movie["video_file"] and (VIDEO_DIR / movie["video_file"]).is_file():
             return jsonify(
                 {
                     "ok": True,
@@ -1317,6 +1273,7 @@ def api_create_khqr():
 
     with get_db() as conn:
         ensure_user(conn, uid)
+        conn.execute("DELETE FROM deposits WHERE uid = ? AND status = 'PENDING'", (uid,))
         conn.execute(
             "INSERT INTO deposits (dep_id, uid, amount, qr_str, status, created_at) VALUES (?, ?, ?, ?, 'PENDING', ?)",
             (dep_id, uid, amount, qr_str, datetime.utcnow().isoformat()),
@@ -1347,14 +1304,25 @@ def api_check_khqr(dep_id: str):
     return jsonify({"ok": True, "status": status, "balance": balance})
 
 
-@app.route("/api/admin/deposits")
+@app.route("/api/admin/deposits", methods=["GET", "DELETE"])
 @admin_required
 def api_admin_deposits():
     with get_db() as conn:
+        if request.method == "DELETE":
+            conn.execute("DELETE FROM deposits WHERE status = 'PENDING'")
+            return jsonify({"ok": True})
         rows = conn.execute(
             "SELECT dep_id, uid, amount, status, created_at FROM deposits WHERE status = 'PENDING' ORDER BY created_at DESC LIMIT 30"
         ).fetchall()
     return jsonify({"ok": True, "deposits": [dict(r) for r in rows]})
+
+
+@app.route("/api/admin/deposits/<dep_id>", methods=["DELETE"])
+@admin_required
+def api_admin_delete_deposit(dep_id: str):
+    with get_db() as conn:
+        conn.execute("DELETE FROM deposits WHERE dep_id = ? AND status = 'PENDING'", (dep_id,))
+    return jsonify({"ok": True})
 
 
 @app.route("/api/admin/deposits/<dep_id>/approve", methods=["POST"])
@@ -1597,6 +1565,10 @@ def api_admin_movie_item(movie_id: str):
             if video_file:
                 (VIDEO_DIR / video_file).unlink(missing_ok=True)
             video_file = new_video
+        elif video_url:
+            if video_file:
+                (VIDEO_DIR / video_file).unlink(missing_ok=True)
+            video_file = ""
 
         conn.execute(
             """
