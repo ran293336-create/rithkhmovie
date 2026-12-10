@@ -363,6 +363,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{ app_title }} - {{ app_subtitle }}</title>
+  <link rel="icon" href="/logo.jpg" type="image/jpeg" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;600;700&display=swap" rel="stylesheet">
@@ -377,8 +378,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <!-- Navbar -->
   <header class="bg-slate-900/90 border-b border-slate-800 sticky top-0 z-40 backdrop-blur">
     <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-      <a href="/" class="flex items-center gap-2">
-        <span class="text-2xl">🎬</span>
+      <a href="/" class="flex items-center gap-2.5">
+        <img src="/logo.jpg" alt="{{ app_title }}" class="w-9 h-9 rounded-lg object-cover shadow" />
         <h1 class="text-xl font-bold text-amber-400">{{ app_title }}</h1>
       </a>
 
@@ -1241,6 +1242,13 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 @app.route("/health")
 def health():
     return jsonify({"ok": True, "service": APP_TITLE}), 200
+
+
+@app.route("/logo.jpg")
+def serve_logo_image():
+    if not (BASE_DIR / "logo.jpg").is_file():
+        abort(404)
+    return send_from_directory(BASE_DIR, "logo.jpg")
 
 
 @app.route("/khqr.jpg")
