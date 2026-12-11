@@ -99,7 +99,11 @@ class _DBConn:
     def execute(self, sql: str, params=()):
         if self.is_pg:
             cur = self._conn.cursor()
-            cur.execute(sql.replace("?", "%s"), params)
+            if params:
+                pg_sql = sql.replace("%", "%%").replace("?", "%s")
+                cur.execute(pg_sql, params)
+            else:
+                cur.execute(sql)
             return cur
         return self._conn.execute(sql, params)
 
@@ -1565,8 +1569,8 @@ def api_movies():
         movies = conn.execute(
             """
             SELECT id, title, category, description, price, poster_file, views,
-                   CASE WHEN poster_url LIKE 'data:%' THEN '' ELSE poster_url END AS poster_url,
-                   CASE WHEN poster_url LIKE 'data:%' THEN 1 ELSE 0 END AS has_db_poster
+                   CASE WHEN SUBSTR(poster_url, 1, 5) = 'data:' THEN '' ELSE poster_url END AS poster_url,
+                   CASE WHEN SUBSTR(poster_url, 1, 5) = 'data:' THEN 1 ELSE 0 END AS has_db_poster
             FROM movies
             ORDER BY created_at DESC
             """
@@ -1952,8 +1956,8 @@ def api_admin_movies():
             rows = conn.execute(
                 """
                 SELECT id, title, category, description, price, poster_file, video_url, video_file, views,
-                       CASE WHEN poster_url LIKE 'data:%' THEN '' ELSE poster_url END AS poster_url,
-                       CASE WHEN poster_url LIKE 'data:%' THEN 1 ELSE 0 END AS has_db_poster
+                       CASE WHEN SUBSTR(poster_url, 1, 5) = 'data:' THEN '' ELSE poster_url END AS poster_url,
+                       CASE WHEN SUBSTR(poster_url, 1, 5) = 'data:' THEN 1 ELSE 0 END AS has_db_poster
                 FROM movies
                 ORDER BY created_at DESC
                 """
