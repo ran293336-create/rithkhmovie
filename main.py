@@ -828,12 +828,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const container = document.getElementById("playerContainer");
 
       if (data.player_type === "youtube") {
+        container.className = "bg-black aspect-video w-full flex items-center justify-center relative";
         const div = document.createElement("div");
         div.setAttribute("data-plyr-provider", "youtube");
         div.setAttribute("data-plyr-embed-id", data.src);
         container.appendChild(div);
         plyrInstance = new Plyr(div, PLYR_OPTIONS);
       } else if (data.player_type === "video" || data.player_type === "hls") {
+        container.className = "bg-black aspect-video w-full flex items-center justify-center relative";
         const video = document.createElement("video");
         video.setAttribute("playsinline", "");
         video.setAttribute("controls", "");
@@ -850,14 +852,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
         }
         plyrInstance = new Plyr(video, PLYR_OPTIONS);
       } else {
+        container.className = "bg-black w-full h-[360px] sm:h-auto sm:aspect-video relative overflow-hidden";
         const iframe = document.createElement("iframe");
         iframe.src = data.src;
-        iframe.className = "w-full h-full border-0";
+        iframe.className = "absolute inset-0 w-full h-full border-0";
         iframe.setAttribute("allowfullscreen", "");
         iframe.setAttribute("webkitallowfullscreen", "");
         iframe.setAttribute("mozallowfullscreen", "");
         iframe.setAttribute("allow", "autoplay; fullscreen; picture-in-picture");
         container.appendChild(iframe);
+        // Hide Google Drive pop-out button in top-right corner
+        if (data.src.includes("drive.google.com")) {
+          const mask = document.createElement("div");
+          mask.className = "absolute top-0 right-0 w-14 h-12 bg-black/95 z-10";
+          container.appendChild(mask);
+        }
       }
 
       document.getElementById("playerModal").classList.remove("hidden");
