@@ -482,15 +482,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </footer>
 
   <!-- Video Player Modal -->
-  <div id="playerModal" class="fixed inset-0 bg-black/90 hidden items-center justify-center z-50 p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl">
-      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
-        <h3 id="playerTitle" class="font-bold text-amber-400 line-clamp-1">កំពុងចាក់រឿង</h3>
-        <button onclick="closePlayer()" class="text-slate-400 hover:text-white text-xl px-2">✕</button>
+  <div id="playerModal" class="fixed inset-0 bg-black/95 hidden items-center justify-center z-50 p-0 sm:p-4">
+    <div class="bg-slate-900 sm:border border-slate-700 rounded-none sm:rounded-2xl max-w-5xl w-full overflow-hidden shadow-2xl">
+      <div class="flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-800">
+        <h3 id="playerTitle" class="font-bold text-amber-400 text-sm sm:text-base line-clamp-1 flex-1">កំពុងចាក់រឿង</h3>
+        <button onclick="openFullscreenPlayer()" class="bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-300 text-xs font-semibold px-2.5 py-1.5 rounded-lg shrink-0 transition">
+          ⛶ មើលពេញអេក្រង់
+        </button>
+        <button onclick="closePlayer()" class="text-slate-400 hover:text-white text-xl px-2 shrink-0">✕</button>
       </div>
-      <div id="playerContainer" class="bg-black aspect-video flex items-center justify-center">
+      <div id="playerContainer" class="bg-black aspect-video w-full flex items-center justify-center">
         <video id="videoPlayer" controls playsinline controlsList="nodownload" class="w-full h-full hidden"></video>
-        <iframe id="iframePlayer" class="w-full h-full hidden" allowfullscreen allow="autoplay; fullscreen"></iframe>
+        <iframe id="iframePlayer" class="w-full h-full hidden border-0" allowfullscreen webkitallowfullscreen mozallowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>
       </div>
     </div>
   </div>
@@ -767,11 +770,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       loadMovies();
     }
 
+    let currentPlayerSrc = "";
+    let currentPlayerType = "";
+
     async function watchMovie(movieId) {
       const res = await fetch(`/api/play/${movieId}?uid=${encodeURIComponent(currentUid)}`);
       const data = await res.json();
       if (!data.ok) return alert(data.error || "មិនអាចចាក់រឿងនេះបានទេ");
 
+      currentPlayerSrc = data.src || "";
+      currentPlayerType = data.player_type || "";
       document.getElementById("playerTitle").innerText = data.title;
       const video = document.getElementById("videoPlayer");
       const iframe = document.getElementById("iframePlayer");
@@ -794,12 +802,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
       document.getElementById("playerModal").classList.add("flex");
     }
 
+    function openFullscreenPlayer() {
+      const video = document.getElementById("videoPlayer");
+      const container = document.getElementById("playerContainer");
+      if (currentPlayerType === "video") {
+        if (video.webkitEnterFullscreen) return video.webkitEnterFullscreen();
+        if (video.requestFullscreen) return video.requestFullscreen();
+      }
+      if (container.requestFullscreen) {
+        container.requestFullscreen().catch(() => {
+          if (currentPlayerSrc) window.open(currentPlayerSrc, "_blank", "noopener");
+        });
+      } else if (currentPlayerSrc) {
+        // iPhone Safari does not allow requestFullscreen on iframes -> open full-screen tab
+        window.open(currentPlayerSrc, "_blank", "noopener");
+      }
+    }
+
     function closePlayer() {
       const video = document.getElementById("videoPlayer");
       const iframe = document.getElementById("iframePlayer");
       video.pause();
       video.src = "";
       iframe.src = "";
+      currentPlayerSrc = "";
+      currentPlayerType = "";
       document.getElementById("playerModal").classList.add("hidden");
       document.getElementById("playerModal").classList.remove("flex");
     }
