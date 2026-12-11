@@ -737,7 +737,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="bg-slate-900 border border-slate-800 hover:border-amber-500/50 rounded-2xl overflow-hidden flex flex-col justify-between shadow-lg transition group">
             <div>
               <div class="relative aspect-[2/3] bg-slate-800 overflow-hidden">
-                <img src="${safePoster}" alt="${safeTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                <img src="${safePoster}" alt="${safeTitle}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
                 <div class="absolute top-2 right-2">${badge}</div>
                 <div class="absolute bottom-2 left-2 bg-slate-950/75 text-amber-300 text-[11px] px-2 py-0.5 rounded">${safeCat}</div>
               </div>
@@ -1249,7 +1249,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       document.getElementById("categoryInput").value = m.category;
       document.getElementById("priceInput").value = Number(m.price).toFixed(2);
       document.getElementById("descInput").value = m.desc || "";
-      document.getElementById("posterUrlInput").value = m.poster_file ? "" : (m.poster_url || "");
+      document.getElementById("posterUrlInput").value = (m.poster_file || (m.poster_url || "").startsWith("/media/poster_db/")) ? "" : (m.poster_url || "");
       document.getElementById("videoUrlInput").value = m.video_url || "";
       document.getElementById("formHeading").innerText = "✏ កែប្រែព័ត៌មានរឿង";
       document.getElementById("submitBtn").innerText = "💾 រក្សាទុកការកែប្រែ";
@@ -1563,16 +1563,23 @@ def api_movies():
             unlocked_ids = {r["movie_id"] for r in rows}
 
         movies = conn.execute(
-            "SELECT * FROM movies ORDER BY created_at DESC"
+            """
+            SELECT id, title, category, description, price, poster_file, views,
+                   CASE WHEN poster_url LIKE 'data:%' THEN '' ELSE poster_url END AS poster_url,
+                   CASE WHEN poster_url LIKE 'data:%' THEN 1 ELSE 0 END AS has_db_poster
+            FROM movies
+            ORDER BY created_at DESC
+            """
         ).fetchall()
 
         result = []
         for m in movies:
-            poster = (
-                f"/media/poster/{m['poster_file']}"
-                if m["poster_file"]
-                else (m["poster_url"] or "https://placehold.co/400x600/1e293b/fbbf24?text=RithKHMovie")
-            )
+            if m["poster_file"]:
+                poster = f"/media/poster/{m['poster_file']}"
+            elif m["has_db_poster"]:
+                poster = f"/media/poster_db/{m['id']}"
+            else:
+                poster = m["poster_url"] or "https://placehold.co/400x600/1e293b/fbbf24?text=RithKHMovie"
             price = float(m["price"])
             result.append(
                 {
@@ -1830,6 +1837,25 @@ def serve_poster(filename: str):
     return send_from_directory(POSTER_DIR, filename)
 
 
+@app.route("/media/poster_db/<movie_id>")
+def serve_poster_db(movie_id: str):
+    with get_db() as conn:
+        row = conn.execute("SELECT poster_url FROM movies WHERE id = ?", (movie_id,)).fetchone()
+    if not row or not (row["poster_url"] or "").startswith("data:"):
+        abort(404)
+    header, _, b64_data = row["poster_url"].partition(",")
+    mime = "image/jpeg"
+    if ";" in header and ":" in header:
+        mime = header.split(":", 1)[1].split(";", 1)[0] or "image/jpeg"
+    try:
+        raw = base64.b64decode(b64_data)
+    except Exception:
+        abort(404)
+    resp = Response(raw, mimetype=mime)
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
 @app.route("/media/video/<movie_id>")
 def serve_video(movie_id: str):
     uid = (request.args.get("uid") or "").strip()
@@ -1923,14 +1949,23 @@ def admin_panel():
 def api_admin_movies():
     if request.method == "GET":
         with get_db() as conn:
-            rows = conn.execute("SELECT * FROM movies ORDER BY created_at DESC").fetchall()
+            rows = conn.execute(
+                """
+                SELECT id, title, category, description, price, poster_file, video_url, video_file, views,
+                       CASE WHEN poster_url LIKE 'data:%' THEN '' ELSE poster_url END AS poster_url,
+                       CASE WHEN poster_url LIKE 'data:%' THEN 1 ELSE 0 END AS has_db_poster
+                FROM movies
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
             movies = []
             for m in rows:
-                poster = (
-                    f"/media/poster/{m['poster_file']}"
-                    if m["poster_file"]
-                    else (m["poster_url"] or "https://placehold.co/400x600/1e293b/fbbf24?text=RithKHMovie")
-                )
+                if m["poster_file"]:
+                    poster = f"/media/poster/{m['poster_file']}"
+                elif m["has_db_poster"]:
+                    poster = f"/media/poster_db/{m['id']}"
+                else:
+                    poster = m["poster_url"] or "https://placehold.co/400x600/1e293b/fbbf24?text=RithKHMovie"
                 movies.append(
                     {
                         "id": m["id"],
