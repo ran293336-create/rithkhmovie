@@ -284,26 +284,28 @@ def save_upload(file_storage, dest_dir: Path, allowed_exts: set[str]) -> str:
 
 
 def normalize_embed_url(url: str) -> tuple[str, str]:
-    """Return (player_type, resolved_url): player_type is 'video' or 'iframe'."""
+    """Return (player_type, resolved_url): 'video', 'hls', 'youtube', or 'iframe'."""
     url = (url or "").strip()
     if not url:
         return ("video", "")
 
-    # YouTube watch / short / youtu.be links -> embed URL
+    # YouTube watch / short / youtu.be links -> Plyr YouTube provider
     yt_match = re.search(
         r"(?:youtube\.com/(?:watch\?v=|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})",
         url,
     )
     if yt_match:
-        return ("iframe", f"https://www.youtube.com/embed/{yt_match.group(1)}?autoplay=1")
+        return ("youtube", yt_match.group(1))
 
     # Google Drive file link -> preview iframe
     gd_match = re.search(r"drive\.google\.com/file/d/([A-Za-z0-9_-]+)", url)
     if gd_match:
         return ("iframe", f"https://drive.google.com/file/d/{gd_match.group(1)}/preview")
 
-    # Direct media files
+    # HLS (.m3u8) or direct media files -> Plyr HTML5 player
     lower = url.split("?")[0].lower()
+    if lower.endswith(".m3u8"):
+        return ("hls", url)
     if any(lower.endswith(ext) for ext in (".mp4", ".webm", ".ogg", ".mov", ".m4v")):
         return ("video", url)
 
@@ -406,11 +408,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <link rel="icon" href="/logo.jpg" type="image/jpeg" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
+  <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
+    :root { --plyr-color-main: #ef4444; --plyr-video-background: #000; }
     body { font-family: 'Kantumruy Pro', sans-serif; background-color: #0b0f19; color: #f1f5f9; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .plyr { width: 100%; height: 100%; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -491,9 +498,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </button>
         <button onclick="closePlayer()" class="text-slate-400 hover:text-white text-xl px-2 shrink-0">✕</button>
       </div>
-      <div id="playerContainer" class="bg-black aspect-video w-full flex items-center justify-center">
-        <video id="videoPlayer" controls playsinline controlsList="nodownload" class="w-full h-full hidden"></video>
-        <iframe id="iframePlayer" class="w-full h-full hidden border-0" allowfullscreen webkitallowfullscreen mozallowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>
+      <div id="playerContainer" class="bg-black aspect-video min-h-[260px] w-full flex items-center justify-center relative">
       </div>
     </div>
   </div>
@@ -772,30 +777,83 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     let currentPlayerSrc = "";
     let currentPlayerType = "";
+    let plyrInstance = null;
+    let hlsInstance = null;
+
+    const PLYR_OPTIONS = {
+      controls: [
+        "play-large",
+        "rewind",
+        "play",
+        "fast-forward",
+        "progress",
+        "current-time",
+        "duration",
+        "mute",
+        "volume",
+        "settings",
+        "fullscreen"
+      ],
+      settings: ["quality", "speed"],
+      seekTime: 10,
+      fullscreen: { enabled: true, fallback: true, iosNative: true },
+      youtube: { noCookie: true, rel: 0, modestbranding: 1, playsinline: 1 }
+    };
+
+    function destroyPlayerInstances() {
+      if (hlsInstance) {
+        hlsInstance.destroy();
+        hlsInstance = null;
+      }
+      if (plyrInstance) {
+        plyrInstance.destroy();
+        plyrInstance = null;
+      }
+      document.getElementById("playerContainer").innerHTML = "";
+    }
 
     async function watchMovie(movieId) {
       const res = await fetch(`/api/play/${movieId}?uid=${encodeURIComponent(currentUid)}`);
       const data = await res.json();
       if (!data.ok) return alert(data.error || "មិនអាចចាក់រឿងនេះបានទេ");
 
+      destroyPlayerInstances();
       currentPlayerSrc = data.src || "";
       currentPlayerType = data.player_type || "";
       document.getElementById("playerTitle").innerText = data.title;
-      const video = document.getElementById("videoPlayer");
-      const iframe = document.getElementById("iframePlayer");
+      const container = document.getElementById("playerContainer");
 
-      if (data.player_type === "iframe") {
-        video.pause();
-        video.src = "";
-        video.classList.add("hidden");
-        iframe.src = data.src;
-        iframe.classList.remove("hidden");
+      if (data.player_type === "youtube") {
+        const div = document.createElement("div");
+        div.setAttribute("data-plyr-provider", "youtube");
+        div.setAttribute("data-plyr-embed-id", data.src);
+        container.appendChild(div);
+        plyrInstance = new Plyr(div, PLYR_OPTIONS);
+      } else if (data.player_type === "video" || data.player_type === "hls") {
+        const video = document.createElement("video");
+        video.setAttribute("playsinline", "");
+        video.setAttribute("controls", "");
+        video.setAttribute("controlsList", "nodownload");
+        video.className = "w-full h-full";
+        container.appendChild(video);
+
+        if (data.player_type === "hls" && window.Hls && Hls.isSupported()) {
+          hlsInstance = new Hls();
+          hlsInstance.loadSource(data.src);
+          hlsInstance.attachMedia(video);
+        } else {
+          video.src = data.src;
+        }
+        plyrInstance = new Plyr(video, PLYR_OPTIONS);
       } else {
-        iframe.src = "";
-        iframe.classList.add("hidden");
-        video.src = data.src;
-        video.classList.remove("hidden");
-        video.play().catch(() => {});
+        const iframe = document.createElement("iframe");
+        iframe.src = data.src;
+        iframe.className = "w-full h-full border-0";
+        iframe.setAttribute("allowfullscreen", "");
+        iframe.setAttribute("webkitallowfullscreen", "");
+        iframe.setAttribute("mozallowfullscreen", "");
+        iframe.setAttribute("allow", "autoplay; fullscreen; picture-in-picture");
+        container.appendChild(iframe);
       }
 
       document.getElementById("playerModal").classList.remove("hidden");
@@ -803,28 +861,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
 
     function openFullscreenPlayer() {
-      const video = document.getElementById("videoPlayer");
-      const container = document.getElementById("playerContainer");
-      if (currentPlayerType === "video") {
-        if (video.webkitEnterFullscreen) return video.webkitEnterFullscreen();
-        if (video.requestFullscreen) return video.requestFullscreen();
+      if (plyrInstance && plyrInstance.fullscreen) {
+        plyrInstance.fullscreen.enter();
+        return;
       }
+      const container = document.getElementById("playerContainer");
       if (container.requestFullscreen) {
         container.requestFullscreen().catch(() => {
           if (currentPlayerSrc) window.open(currentPlayerSrc, "_blank", "noopener");
         });
       } else if (currentPlayerSrc) {
-        // iPhone Safari does not allow requestFullscreen on iframes -> open full-screen tab
         window.open(currentPlayerSrc, "_blank", "noopener");
       }
     }
 
     function closePlayer() {
-      const video = document.getElementById("videoPlayer");
-      const iframe = document.getElementById("iframePlayer");
-      video.pause();
-      video.src = "";
-      iframe.src = "";
+      destroyPlayerInstances();
       currentPlayerSrc = "";
       currentPlayerType = "";
       document.getElementById("playerModal").classList.add("hidden");
